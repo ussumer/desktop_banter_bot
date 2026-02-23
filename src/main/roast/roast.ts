@@ -1,8 +1,9 @@
 import { roastLocal } from '../roastLocal'
 import type { WindowContext } from '../../shared/types'
 import { captureRoastImage } from './capture'
-import { GeminiError, type GeminiErrorCode, generateGeminiRoast, hasGeminiApiKey } from './geminiClient'
+import { LlmError, type LlmErrorCode, generateLlmRoast, hasLlmApiKey } from './llmClient'
 import { buildRoastPrompt } from './prompt'
+import { clampByCodePoints, codePointLength } from '../../shared/utils/stringUtils'
 
 const MAX_TOAST_LENGTH = 100
 const MIN_TOAST_LENGTH = 8
@@ -17,20 +18,16 @@ let missingKeyNoticeShown = false
 let pendingNotice: string | null = null
 
 function isDebugEnabled(): boolean {
-  const value = process.env.DEBUG_GEMINI?.trim().toLowerCase()
+  const value = process.env.DEBUG_LLM?.trim().toLowerCase()
   return value === '1' || value === 'true' || value === 'yes'
 }
 
 function clampText(text: string): string {
-  const chars = Array.from(text)
-  if (chars.length <= MAX_TOAST_LENGTH) {
-    return text
-  }
-  return chars.slice(0, MAX_TOAST_LENGTH).join('')
+  return clampByCodePoints(text, MAX_TOAST_LENGTH)
 }
 
 function textLength(text: string): number {
-  return Array.from(text).length
+  return codePointLength(text)
 }
 
 function sanitizeText(input: string, ctx?: WindowContext): string {
@@ -64,7 +61,7 @@ function getFallbackText(ctx?: WindowContext, style?: string): string {
   return sanitizeText(FALLBACK_TEXT, ctx)
 }
 
-function maybeQueueMissingKeyNotice(reason: GeminiErrorCode | 'UNKNOWN'): void {
+function maybeQueueMissingKeyNotice(reason: LlmErrorCode | 'UNKNOWN'): void {
   if (reason !== 'MISSING_KEY' || missingKeyNoticeShown) {
     return
   }
@@ -75,7 +72,7 @@ function debugLog(data: {
   durationMs: number
   usedFallback: boolean
   usedImage: boolean
-  reason: GeminiErrorCode | 'UNKNOWN' | 'OK' | 'TOO_SHORT'
+  reason: LlmErrorCode | 'UNKNOWN' | 'OK' | 'TOO_SHORT'
   hasContext: boolean
   isSensitive: boolean
 }): void {
@@ -101,7 +98,7 @@ export async function roast(ctx?: WindowContext, style?: string): Promise<string
   const startedAt = Date.now()
   let usedImage = false
 
-  if (!hasGeminiApiKey()) {
+  if (!hasLlmApiKey()) {
     maybeQueueMissingKeyNotice('MISSING_KEY')
     const fallback = getFallbackText(ctx, style)
     debugLog({
@@ -116,14 +113,14 @@ export async function roast(ctx?: WindowContext, style?: string): Promise<string
   }
 
   try {
-    const image = await captureRoastImage()
+    const image = await captureRoastImage(ctx?.bounds)
     usedImage = Boolean(image)
     const prompt = buildRoastPrompt(ctx, style, { hasImage: usedImage })
-    const geminiText = await generateGeminiRoast({ prompt, image })
-    const text = normalizeSpokenTone(sanitizeText(geminiText, ctx))
+    const llmText = await generateLlmRoast({ prompt, image })
+    const text = normalizeSpokenTone(sanitizeText(llmText, ctx))
 
     if (!text) {
-      throw new GeminiError('EMPTY_TEXT', 'Gemini text empty after sanitize')
+      throw new LlmError('EMPTY_TEXT', 'LLM text empty after sanitize')
     }
     if (textLength(text) < MIN_TOAST_LENGTH) {
       const fallback = getFallbackText(ctx, style)
@@ -166,8 +163,8 @@ export async function roast(ctx?: WindowContext, style?: string): Promise<string
   }
 }
 
-function toErrorCode(error: unknown): GeminiErrorCode | 'UNKNOWN' {
-  if (error instanceof GeminiError) {
+function toErrorCode(error: unknown): LlmErrorCode | 'UNKNOWN' {
+  if (error instanceof LlmError) {
     return error.code
   }
   return 'UNKNOWN'

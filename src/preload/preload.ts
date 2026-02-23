@@ -1,45 +1,38 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { TOAST_SHOW_CHANNEL, type ToastShowPayload } from '../shared/ipc'
+import {
+  TOAST_SHOW_CHANNEL,
+  ToastShowPayloadSchema,
+  type ToastShowPayload
+} from '../shared/ipc'
 
 type ToastListener = (payload: ToastShowPayload) => void
 
 const toastListeners = new Set<ToastListener>()
+let latestToastPayload: ToastShowPayload | null = null
 
 function notifyToastListeners(payload: ToastShowPayload): void {
+  latestToastPayload = payload
   for (const listener of toastListeners) {
     listener(payload)
   }
 }
 
-function normalizeToastPayload(input: unknown): ToastShowPayload | null {
-  if (!input || typeof input !== 'object') {
-    return null
-  }
-
-  const text = Reflect.get(input, 'text')
-  if (typeof text !== 'string') {
-    return null
-  }
-
-  return { text }
-}
-
 ipcRenderer.on(TOAST_SHOW_CHANNEL, (_event, payload: unknown) => {
-  const normalized = normalizeToastPayload(payload)
-  if (!normalized) {
+  const result = ToastShowPayloadSchema.safeParse(payload)
+  if (!result.success) {
     return
   }
-  notifyToastListeners(normalized)
+  notifyToastListeners(result.data)
 })
 
 contextBridge.exposeInMainWorld('overlay', {
   onToastShow(listener: ToastListener) {
     toastListeners.add(listener)
+    if (latestToastPayload) {
+      listener(latestToastPayload)
+    }
   },
   toastShow(text: string) {
-    if (typeof text !== 'string') {
-      return
-    }
     notifyToastListeners({ text })
   }
 })

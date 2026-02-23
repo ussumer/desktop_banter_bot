@@ -1,5 +1,8 @@
-import { nativeImage } from 'electron'
-import type { GeminiImagePart } from './geminiClient'
+import { nativeImage, screen } from 'electron'
+import { z } from 'zod'
+import type { WindowBounds } from '../../shared/types'
+import { dataLoader } from '../dataLoader'
+import type { LlmImagePart } from './llmClient'
 
 const DEFAULT_MAX_SIDE = 960
 const DEFAULT_MAX_BYTES = 180_000
@@ -9,6 +12,23 @@ const DEFAULT_JPEG_QUALITY = 72
 
 type ScreenshotFn = (options?: Record<string, unknown>) => Promise<Buffer>
 type ImageCodec = 'png' | 'jpeg'
+type CaptureMode = 'foreground' | 'fullscreen'
+
+const CaptureConfigSchema = z
+  .object({
+    captureMode: z.enum(['foreground', 'fullscreen']).catch('foreground'),
+    fallbackToFullscreen: z.boolean().catch(true)
+  })
+  .catch({
+    captureMode: 'foreground',
+    fallbackToFullscreen: true
+  })
+
+type CaptureConfig = z.infer<typeof CaptureConfigSchema>
+
+function getCaptureConfig(): CaptureConfig {
+  return dataLoader.loadJson('capture.json', CaptureConfigSchema)
+}
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (!value) {
@@ -57,6 +77,17 @@ function getJpegQuality(): number {
   return Math.min(100, Math.max(30, quality))
 }
 
+function getCaptureMode(config: CaptureConfig): CaptureMode {
+  const envMode = process.env.MULTIMODAL_CAPTURE_MODE?.trim().toLowerCase()
+  if (envMode === 'foreground') {
+    return 'foreground'
+  }
+  if (envMode === 'fullscreen') {
+    return 'fullscreen'
+  }
+  return config.captureMode
+}
+
 async function loadScreenshotFn(): Promise<ScreenshotFn> {
   const moduleValue = (await import('screenshot-desktop')) as unknown
   const moduleAsRecord = moduleValue as Record<string, unknown>
@@ -69,6 +100,18 @@ async function loadScreenshotFn(): Promise<ScreenshotFn> {
   }
 
   throw new Error('Invalid screenshot-desktop module export')
+}
+
+async function captureScreenBuffer(screenshot: ScreenshotFn, screenId?: string): Promise<Buffer> {
+  if (screenId) {
+    try {
+      return await screenshot({ format: 'png', screen: screenId })
+    } catch {
+      return screenshot({ format: 'png' })
+    }
+  }
+
+  return screenshot({ format: 'png' })
 }
 
 function clampDimensions(width: number, height: number, maxSide: number): { width: number; height: number } {
@@ -132,32 +175,85 @@ function optimizeImage(
   return output
 }
 
-export async function captureRoastImage(): Promise<GeminiImagePart | undefined> {
+function cropForegroundWindow(source: Buffer, bounds: WindowBounds): Buffer | undefined {
+  const image = nativeImage.createFromBuffer(source)
+  if (image.isEmpty()) {
+    return undefined
+  }
+
+  const imageSize = image.getSize()
+  if (imageSize.width <= 0 || imageSize.height <= 0) {
+    return undefined
+  }
+
+  const center = {
+    x: Math.round(bounds.x + bounds.width / 2),
+    y: Math.round(bounds.y + bounds.height / 2)
+  }
+
+  const display = screen.getDisplayNearestPoint(center)
+  const displayBounds = display.bounds
+
+  const scaleX = imageSize.width / Math.max(1, displayBounds.width)
+  const scaleY = imageSize.height / Math.max(1, displayBounds.height)
+
+  const rawX = Math.floor((bounds.x - displayBounds.x) * scaleX)
+  const rawY = Math.floor((bounds.y - displayBounds.y) * scaleY)
+  const rawWidth = Math.ceil(bounds.width * scaleX)
+  const rawHeight = Math.ceil(bounds.height * scaleY)
+
+  const x = Math.max(0, rawX)
+  const y = Math.max(0, rawY)
+  const width = Math.min(imageSize.width - x, rawWidth)
+  const height = Math.min(imageSize.height - y, rawHeight)
+
+  if (width <= 0 || height <= 0) {
+    return undefined
+  }
+
+  try {
+    return image.crop({ x, y, width, height }).toPNG()
+  } catch {
+    return undefined
+  }
+}
+
+export async function captureRoastImage(windowBounds?: WindowBounds | null): Promise<LlmImagePart | undefined> {
   if (!isMultimodalEnabled()) {
     return undefined
   }
 
   try {
+    const config = getCaptureConfig()
+    const captureMode = getCaptureMode(config)
     const screenshot = await loadScreenshotFn()
-    const screenIdRaw = process.env.MULTIMODAL_SCREEN_ID?.trim()
-    const screenId = screenIdRaw ? Number(screenIdRaw) : undefined
-    const sourceBuffer = await screenshot({
-      format: 'png',
-      ...(Number.isFinite(screenId) ? { screen: screenId } : {})
-    })
+
+    const envScreenId = process.env.MULTIMODAL_SCREEN_ID?.trim() || undefined
+    const sourceBuffer = await captureScreenBuffer(screenshot, envScreenId)
 
     if (!Buffer.isBuffer(sourceBuffer) || sourceBuffer.length === 0) {
       return undefined
     }
 
+    const foregroundBuffer =
+      captureMode === 'foreground' && windowBounds
+        ? cropForegroundWindow(sourceBuffer, windowBounds)
+        : undefined
+
+    const selectedBuffer = foregroundBuffer ?? (config.fallbackToFullscreen ? sourceBuffer : undefined)
+    if (!selectedBuffer) {
+      return undefined
+    }
+
     const codec = getImageCodec()
     const optimized = optimizeImage(
-      sourceBuffer,
+      selectedBuffer,
       getMaxSide(),
       getMaxBytes(),
       codec,
       getJpegQuality()
     )
+
     return {
       mimeType: codec === 'png' ? 'image/png' : 'image/jpeg',
       dataBase64: optimized.toString('base64')

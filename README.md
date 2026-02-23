@@ -10,7 +10,6 @@ Current behavior:
 - 5s cooldown unchanged
 - roast pipeline: multimodal (screenshot + context) -> fallback local roast
 - relaxed chat mode: toast up to 100 chars, emoji/颜文字 allowed
-- blacklist masking disabled (privacy filtering off)
 
 ## Requirements
 
@@ -25,7 +24,7 @@ cd C:\dev\desktop_banter_bot
 npm install
 ```
 
-## File Config (Recommended)
+## Config
 
 ```powershell
 Copy-Item .env.example .env.local
@@ -43,15 +42,19 @@ npm run dev
 
 Required:
 
-- `GEMINI_API_KEY`
+- `LLM_API_KEY`
+
+OpenAI-compatible endpoint:
+
+- `LLM_API_URL` (full URL, default `https://api.openai.com/v1/chat/completions`)
 
 Common:
 
-- `GEMINI_MODEL` (default `gemini-2.5-flash`)
-- `GEMINI_TIMEOUT_MS` (default `5000`)
-- `GEMINI_MAX_OUTPUT_TOKENS` (default `180`)
-- `GEMINI_TEMPERATURE` (default `1.1`)
-- `DEBUG_GEMINI` (`1/true` to print non-sensitive stats)
+- `LLM_MODEL` (default `gpt-4o-mini`)
+- `LLM_TIMEOUT_MS` (default `5000`)
+- `LLM_MAX_OUTPUT_TOKENS` (default `180`)
+- `LLM_TEMPERATURE` (default `1.1`)
+- `DEBUG_LLM` (`1/true` to print non-sensitive stats)
 
 Multimodal:
 
@@ -61,38 +64,30 @@ Multimodal:
 - `MULTIMODAL_IMAGE_CODEC` (`jpeg` default, or `png`)
 - `MULTIMODAL_JPEG_QUALITY` (default `72`)
 - `MULTIMODAL_SCREEN_ID` (optional, choose monitor)
+- `MULTIMODAL_CAPTURE_MODE` (optional override: `foreground` / `fullscreen`)
 
-Gateway:
+Capture mode file:
 
-- `GEMINI_API_URL` (highest priority, full endpoint)
-- `GEMINI_API_BASE_URL`
-- `GEMINI_API_PATH_TEMPLATE` (default `/v1beta/models/{model}:generateContent`)
-- `GEMINI_AUTH_MODE` (`query` / `bearer` / `x-goog-api-key`)
-- `GEMINI_PAYLOAD_MODE` (`gemini` / `openai`)
+- `src/main/assets/capture.json`
+  - `captureMode`: `foreground` (按前台窗口裁剪) 或 `fullscreen`（整屏）
+  - `fallbackToFullscreen`: 前台裁剪失败时是否回退整屏
 
-## DeepSeek Example (.env.local)
+## Qwen Example (.env.local)
 
 ```env
-GEMINI_API_KEY=your_deepseek_key
-GEMINI_API_URL=https://api.deepseek.com/chat/completions
-GEMINI_AUTH_MODE=bearer
-GEMINI_PAYLOAD_MODE=openai
-GEMINI_MODEL=deepseek-chat
-GEMINI_TIMEOUT_MS=10000
-GEMINI_MAX_OUTPUT_TOKENS=180
-GEMINI_TEMPERATURE=1.1
-DEBUG_GEMINI=1
+LLM_API_KEY=your_qwen_key
+LLM_API_URL=https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+LLM_MODEL=qwen-plus
+LLM_TIMEOUT_MS=15000
+LLM_MAX_OUTPUT_TOKENS=180
+LLM_TEMPERATURE=1.1
+DEBUG_LLM=1
 MULTIMODAL_ENABLED=1
 MULTIMODAL_IMAGE_MAX_SIDE=720
 MULTIMODAL_IMAGE_MAX_BYTES=180000
 MULTIMODAL_IMAGE_CODEC=jpeg
 MULTIMODAL_JPEG_QUALITY=72
 ```
-
-## Privacy Boundary
-
-- Current config intentionally disables blacklist masking for debugging chat style.
-- Active window title can be used directly in roast prompt/output.
 
 ## Fallback Rules
 
@@ -115,16 +110,10 @@ First missing-key trigger also shows once:
 3. With key: hotkey gives model roast (longer chat tone, up to 100 chars)
 4. During cooldown (5s): only `冷却中 ...`
 5. Bubble supports longer multiline text
-
-## Latency Tuning
-
-- If timeout is high, first reduce image payload:
-  - `MULTIMODAL_IMAGE_MAX_SIDE=640`
-  - `MULTIMODAL_IMAGE_MAX_BYTES=120000`
-  - `MULTIMODAL_IMAGE_CODEC=jpeg`
-- If output is too short:
-  - increase `GEMINI_MAX_OUTPUT_TOKENS` to `220`
-  - keep `GEMINI_TEMPERATURE` around `1.0~1.2`
+6. Foreground capture test:
+   - set `src/main/assets/capture.json` -> `"captureMode": "foreground"`
+   - focus a window that is not full-screen and press hotkey
+   - screenshot input should follow the focused window bounds, not full-screen
 
 ## Build
 

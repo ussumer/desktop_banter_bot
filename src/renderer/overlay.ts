@@ -6,8 +6,10 @@ type OverlayApi = {
   toastShow: (text: string) => void
 }
 
+type OverlayWindow = Window & { overlay?: OverlayApi }
+
 const bubble = document.getElementById('bubble')
-const overlayApi = (window as Window & { overlay?: OverlayApi }).overlay
+const overlayWindow = window as OverlayWindow
 
 if (!bubble) {
   throw new Error('overlay bubble element not found')
@@ -65,8 +67,20 @@ bubble.addEventListener('transitionend', (event: TransitionEvent) => {
 
 hideImmediately()
 
-if (overlayApi) {
+function bindOverlayApi(retries = 40): void {
+  const overlayApi = overlayWindow.overlay
+  if (!overlayApi) {
+    if (retries > 0) {
+      setTimeout(() => {
+        bindOverlayApi(retries - 1)
+      }, 50)
+    }
+    return
+  }
+
   overlayApi.onToastShow(({ text }) => {
     show(text)
   })
 }
+
+bindOverlayApi()
